@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.LocationOff
@@ -765,6 +766,7 @@ private fun SignalTuningCard(
     SceneCard(config = config, onUpdate = onUpdate)
     ShapeCard(config = config, onUpdate = onUpdate)
     GuardsCard(config = config, onUpdate = onUpdate)
+    TrackSourceCard(config = config, onUpdate = onUpdate)
 }
 
 // ------------------------------------------------------------ scene presets
@@ -946,6 +948,41 @@ private fun ShapeCard(
             onValueChange = { value -> onUpdate { it.copy(driftSpeedMps = value) } },
         )
         if (!config.driftEnabled) OffNote(stringResource(R.string.off_drift))
+    }
+}
+
+/**
+ * Where the spoofed fix comes from: this module's anchor, or Route Lab's track.
+ *
+ * The bridge answers a question the other cards cannot: a static anchor (with
+ * or without drift) is a *position*, while Route Lab produces a *journey* —
+ * rounded route, paced movement, a bearing that turns with the road. With the
+ * bridge on, [HookState] pulls Route Lab's published state every few hundred
+ * milliseconds and every channel forwards it; when Route Lab is not running the
+ * anchor takes over again, exactly as it always has.
+ *
+ * Not a [GuardSwitch]: nothing here is anti-detection, so an off state is the
+ * ordinary behaviour, not a repair — an [OffNote] instead of a warning.
+ */
+@Composable
+private fun TrackSourceCard(
+    config: SpoofConfig,
+    onUpdate: ((SpoofConfig) -> SpoofConfig) -> Unit,
+) {
+    FakeLocCard {
+        SectionLabel(stringResource(R.string.section_track_source))
+        Spacer(Modifier.height(8.dp))
+        Body(stringResource(R.string.track_source_desc))
+        Spacer(Modifier.height(12.dp))
+
+        ToggleRow(
+            title = stringResource(R.string.adv_route_bridge),
+            subtitle = stringResource(R.string.adv_route_bridge_desc),
+            checked = config.routeBridge,
+            icon = Icons.Rounded.GpsFixed,
+            onCheckedChange = { on -> onUpdate { it.copy(routeBridge = on) } },
+        )
+        if (!config.routeBridge) OffNote(stringResource(R.string.off_route_bridge))
     }
 }
 

@@ -58,6 +58,14 @@ internal object HookState {
 
     private val driftEngine = Geo.DriftEngine()
 
+    /**
+     * The last track fix delivered by [RouteBridge], when [SpoofConfig.routeBridge]
+     * is on and Route Lab is answering. Read by [applyTo] to hand the app the
+     * track's own speed and bearing instead of the anchor's configured ones.
+     */
+    @Volatile
+    private var bridgeFix: RouteBridge.Fix? = null
+
     private val changeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == Keys.CONFIG) {
@@ -123,6 +131,7 @@ internal object HookState {
         append(" strictSources=").append(cfg.strictSources)
         append(" antiMock=").append(cfg.antiMock)
         append(" syncAddress=").append(cfg.syncAddress)
+        append(" routeBridge=").append(cfg.routeBridge)
         append(" anchor=")
         append(String.format(Locale.US, "%.6f,%.6f", cfg.latitude, cfg.longitude))
         // Worth a column of its own. The address the SDK getters answer with is
@@ -198,6 +207,14 @@ internal object HookState {
      */
     fun position(): Pair<Double, Double> {
         val cfg = config()
+        if (cfg.routeBridge) {
+            val fix = RouteBridge.current()
+            if (fix != null) {
+                bridgeFix = fix
+                return fix.latitude to fix.longitude
+            }
+        }
+        bridgeFix = null
         if (!cfg.driftEnabled || cfg.driftRadiusMeters <= 0.0) {
             driftEngine.reset()
             return cfg.latitude to cfg.longitude
@@ -352,8 +369,17 @@ internal object HookState {
             }
         }
         if (cfg.useSpeed) {
-            location.speed = cfg.speed
+            val trackSpeed = bridgeFix?.speedMps
+            location.speed = if (trackSpeed != null && trackSpeed.isFinite()) trackSpeed else cfg.speed
             location.speedAccuracyMetersPerSecond = SPEED_ACCURACY
+        }
+
+        // The track's own bearing replaces whatever the fix carried: Route Lab
+        // samples the route direction every tick, and a forwarded track that
+        // points the wrong way reads as a teleporting device, not a walk.
+        val trackBearing = bridgeFix?.bearingDeg
+        if (trackBearing != null && trackBearing.isFinite()) {
+            location.bearing = trackBearing
         }
 
         if (cfg.antiMock) {

@@ -149,6 +149,11 @@
     <string name="section_shape">Exact values</string>
     <string name="section_guards">Anti-detection</string>
     <string name="guards_desc">All four are on by default; they are what keeps a forged position from being spotted, and turning one off is a repair step, not a setting.</string>
+    <string name="section_track_source">Track source</string>
+    <string name="track_source_desc">Follow Route Lab (轨迹模拟器) instead of a static anchor: while its simulation runs, hooked apps receive the track\'s current point — rounded route, pace and bearing. Needs Route Lab 1.0.8+ on this device with its simulation started.</string>
+    <string name="adv_route_bridge">Follow Route Lab track</string>
+    <string name="adv_route_bridge_desc">Pulls Route Lab\'s published state (content://dev.dsh.routelab.route/position) while it runs; when it stops, the anchor below takes over unchanged.</string>
+    <string name="off_route_bridge">Off: hooked apps receive the anchor (and its drift) — the behaviour this app has always had.</string>
     <string name="guard_off_anti_mock">Off: isFromMockProvider / isMock report the truth again, and a basic check gives the fix away.</string>
     <string name="guard_off_strict_sources">Off: the app can recompute a real position from WiFi scans and cell towers — the map jumps to the fake point and drifts back seconds later.</string>
     <string name="guard_off_map_sdk">Off: only the system location is rewritten. An app that reads its fix from the Tencent SDK still gets real coordinates, while this page keeps showing the fake ones.</string>

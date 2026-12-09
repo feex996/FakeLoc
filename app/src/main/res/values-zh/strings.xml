@@ -140,6 +140,11 @@
     <string name="section_shape">精确参数</string>
     <string name="section_guards">反检测</string>
     <string name="guards_desc">四项默认开启 —— 它们才是「不被识破」的部分，关掉任何一项都只用于排障。</string>
+    <string name="section_track_source">轨迹来源</string>
+    <string name="track_source_desc">跟随 Route Lab（轨迹模拟器）的路线输出而不是静态锚点：模拟运行期间，作用域内的 App 会收到轨迹的当前坐标、配速与航向。需要本机装有 Route Lab 1.0.8 及以上，且模拟已启动。</string>
+    <string name="adv_route_bridge">跟随轨迹模拟器（Route Lab）</string>
+    <string name="adv_route_bridge_desc">模拟运行时持续拉取其发布的状态（content://dev.dsh.routelab.route/position）；模拟停止后自动回退到下面的锚点，不影响原有用法。</string>
+    <string name="off_route_bridge">关闭：作用域内的 App 收到锚点（含漂移）——即本应用一贯的行为。</string>
     <string name="guard_off_anti_mock">已关闭：isFromMockProvider / isMock 如实返回 true，做过基础检测的 App 一眼识破。</string>
     <string name="guard_off_strict_sources">已关闭：App 可用 WiFi 扫描与基站重新算出真实位置，出现「先跳假位置、几秒后又跳回去」。</string>
     <string name="guard_off_map_sdk">已关闭：只有系统定位被改写。从腾讯 SDK 自己读位置的 App 仍拿到真实坐标，而本页显示的还是假坐标。</string>

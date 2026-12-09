@@ -124,6 +124,23 @@ data class SpoofConfig(
     val syncAddress: Boolean = true,
 
     /**
+     * Follow Route Lab's track instead of this anchor.
+     *
+     * When on, [HookState.position] pulls `content://dev.dsh.routelab.route/position`
+     * (Route Lab 1.0.8+, protocol `route-lab-1`) and every channel answers with
+     * the simulation's current point — its rounded route, its pace, its bearing —
+     * instead of a static anchor with optional drift. The anchor fields stay in
+     * the UI but are unused while a track is flowing; when Route Lab is not
+     * running (no row, `running=0`, or a stale `updated_elapsed_millis`) the
+     * module falls back to the anchor exactly as before.
+     *
+     * Off by default: the standalone anchor behaviour must not change for users
+     * who never installed Route Lab, and a bridge that silently rewrites the
+     * anchor would break every existing setup on the first tick.
+     */
+    val routeBridge: Boolean = false,
+
+    /**
      * The anchor's address, resolved once by the picker's reverse geocoder and
      * kept here for the hook side to hand back.
      *

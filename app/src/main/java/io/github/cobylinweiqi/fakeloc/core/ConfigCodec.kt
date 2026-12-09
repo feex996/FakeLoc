@@ -33,6 +33,10 @@ object ConfigCodec {
     private const val K_STRICT_SOURCES = "strict_sources"
     private const val K_MAP_SDK = "map_sdk_compat"
     private const val K_SYNC_ADDRESS = "sync_address"
+    // Added with [SpoofConfig.routeBridge]. Additive key, default off: a blob
+    // written before it decodes to `false`, which is the standalone-anchor
+    // behaviour every earlier build had — no migration needed.
+    private const val K_ROUTE_BRIDGE = "route_bridge"
     private const val K_ADDR_COUNTRY = "addr_country"
     private const val K_ADDR_PROVINCE = "addr_province"
     private const val K_ADDR_CITY = "addr_city"
@@ -92,6 +96,7 @@ object ConfigCodec {
         put(K_STRICT_SOURCES, config.strictSources)
         put(K_MAP_SDK, config.mapSdkCompat)
         put(K_SYNC_ADDRESS, config.syncAddress)
+        put(K_ROUTE_BRIDGE, config.routeBridge)
         put(K_ADDR_COUNTRY, config.addrCountry)
         put(K_ADDR_PROVINCE, config.addrProvince)
         put(K_ADDR_CITY, config.addrCity)
@@ -147,6 +152,7 @@ object ConfigCodec {
             strictSources = json.optBoolean(K_STRICT_SOURCES, defaults.strictSources),
             mapSdkCompat = json.optBoolean(K_MAP_SDK, defaults.mapSdkCompat),
             syncAddress = json.optBoolean(K_SYNC_ADDRESS, defaults.syncAddress),
+            routeBridge = json.optBoolean(K_ROUTE_BRIDGE, defaults.routeBridge),
             addrCountry = decodeText(json, K_ADDR_COUNTRY, defaults.addrCountry),
             addrProvince = decodeText(json, K_ADDR_PROVINCE, defaults.addrProvince),
             addrCity = decodeText(json, K_ADDR_CITY, defaults.addrCity),
