@@ -695,7 +695,8 @@ internal object MapSdkHooks {
             call(coorType, target, BD_COORD_TYPE)
             if (cfg.useAccuracy) call(radius, target, cfg.accuracy)
             if (cfg.useAltitude) call(altitude, target, cfg.altitude)
-            if (cfg.useSpeed) call(speed, target, cfg.speed)
+            val trackSpeed = HookState.routeFix()?.speedMps?.takeIf { it.isFinite() }
+            if (cfg.useSpeed || trackSpeed != null) call(speed, target, trackSpeed ?: cfg.speed)
 
             if (synthesised) {
                 call(locType, target, BD_TYPE_GPS)
@@ -1200,8 +1201,15 @@ internal object MapSdkHooks {
         }
         HookKit.hookAll(clazz, "getSpeed", TAG) { chain ->
             val cfg = HookState.config()
-            if (!HookState.mapSdkEngaged() || !cfg.useSpeed) return@hookAll chain.proceed()
+            if (!HookState.mapSdkEngaged()) return@hookAll chain.proceed()
+            val trackSpeed = HookState.routeFix()?.speedMps?.takeIf { it.isFinite() }
+            if (trackSpeed != null) return@hookAll trackSpeed
+            if (!cfg.useSpeed) return@hookAll chain.proceed()
             cfg.speed
+        }
+        HookKit.hookAll(clazz, "getBearing", TAG) { chain ->
+            if (!HookState.mapSdkEngaged()) return@hookAll chain.proceed()
+            HookState.routeFix()?.bearingDeg?.takeIf { it.isFinite() } ?: chain.proceed()
         }
 
         installAddressReads(clazz, flavor.label, TENCENT_ADDRESS)

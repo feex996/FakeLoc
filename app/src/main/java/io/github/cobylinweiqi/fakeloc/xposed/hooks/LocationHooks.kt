@@ -82,8 +82,15 @@ internal object LocationHooks {
         }
         HookKit.hookAllLogged(locationClass, "getSpeed", TAG) { chain ->
             val cfg = HookState.config()
-            if (!cfg.useSpeed || !HookState.active()) return@hookAllLogged chain.proceed()
+            if (!HookState.active()) return@hookAllLogged chain.proceed()
+            val track = HookState.routeFix()?.speedMps?.takeIf { it.isFinite() }
+            if (track != null) return@hookAllLogged track
+            if (!cfg.useSpeed) return@hookAllLogged chain.proceed()
             cfg.speed
+        }
+        HookKit.hookAllLogged(locationClass, "getBearing", TAG) { chain ->
+            if (!HookState.active()) return@hookAllLogged chain.proceed()
+            HookState.routeFix()?.bearingDeg?.takeIf { it.isFinite() } ?: chain.proceed()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // `getMslAltitudeMeters()` only exists from Android 14 on.

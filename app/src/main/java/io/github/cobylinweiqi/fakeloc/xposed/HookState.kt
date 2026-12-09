@@ -93,6 +93,7 @@ internal object HookState {
     /** Re-decodes the snapshot from the remote preferences. */
     fun reload() {
         val wasPlaying = current.playing
+        val previousBridgeEnabled = current.routeBridge
         // A preference read that throws must not leave the previous (possibly
         // spoofing) snapshot in place: fail safe, and let the next read retry.
         val decoded = runCatching {
@@ -102,6 +103,10 @@ internal object HookState {
             SpoofConfig()
         }
         current = decoded
+        if (previousBridgeEnabled != decoded.routeBridge || wasPlaying != decoded.playing) {
+            RouteBridge.invalidate()
+            bridgeFix = null
+        }
         if (wasPlaying && !decoded.playing) {
             // Getter hooks step aside on the next read, so any Location object
             // we rewrote earlier would otherwise keep answering with our numbers.
@@ -221,6 +226,12 @@ internal object HookState {
         }
         return driftEngine.position(cfg, SystemClock.elapsedRealtime())
     }
+
+    /** Speed/bearing access must consult the same live bridge as coordinates. */
+    fun routeFix(): RouteBridge.Fix? =
+        if (config().routeBridge) RouteBridge.current() else null
+
+    fun reportedSpeed(): Float = routeFix()?.speedMps?.takeIf { it.isFinite() } ?: config().speed
 
     /** Latitude only — the hot path for `Location.getLatitude()`. */
     fun latitude(): Double = position().first
@@ -368,7 +379,7 @@ internal object HookState {
                 location.mslAltitudeAccuracyMeters = MSL_ALTITUDE_ACCURACY
             }
         }
-        if (cfg.useSpeed) {
+        if (cfg.useSpeed || bridgeFix?.speedMps?.isFinite() == true) {
             val trackSpeed = bridgeFix?.speedMps
             location.speed = if (trackSpeed != null && trackSpeed.isFinite()) trackSpeed else cfg.speed
             location.speedAccuracyMetersPerSecond = SPEED_ACCURACY

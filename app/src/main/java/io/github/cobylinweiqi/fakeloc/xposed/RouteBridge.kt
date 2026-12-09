@@ -7,72 +7,25 @@ import android.net.Uri
 import android.os.SystemClock
 
 /**
- * Pulls the current fix from Route Lab's read-only state provider
- * (`dev.dsh.routelab.route`, protocol `route-lab-1`).
+ * Reads Route Lab's current WGS-84 output. Provider queries are preferred so
+ * Route Lab 1.0.8 remains supported; 1.0.9's loopback mirror is a fallback.
  *
- * ## Why this exists
- *
- * Route Lab drives a running track (rounded route, pace profile, countdown)
- * through Android's standard mock providers. Plain mock output reaches every
- * app that subscribes to `gps`/`network` — but not an app whose own engine
- * ignores the platform, and not a fix `FakeLoc` should keep overwriting with
- * its own anchor. When the user enables [SpoofConfig.routeBridge], this module
- * stops answering with the anchor and forwards Route Lab's current output
- * instead: the track, its pace and its bearing, through the same hook set.
- *
- * ## Pull shape, and why the numbers are safe to trust
- *
- * A query wakes nobody and Route Lab ticks at 1 Hz, so this object refreshes at
- * most every [MIN_REFRESH_MS] and caches between reads — the getter hooks call
- * [current] far more often than that. A row is used only when:
- *
- *  * `protocol` is exactly `route-lab-1` — an unknown shape is a foreign
- *    provider, not a newer one, and is refused rather than guessed;
- *  * `running` is 1 and `updated_elapsed_millis` (monotonic clock) is younger
- *    than [STALE_MS] — a dead service must never feed the track;
- *  * latitude/longitude are non-null and finite.
- *
- * Anything else yields `null` and the caller falls back to the anchor. Failures
- * are backed off for [MISSING_BACKOFF_MS] so a device without Route Lab pays
- * one binder call every ten seconds, not one per getter read.
- *
- * ## Why there is no permission on the provider
- *
- * Route Lab publishes the same numbers the system mock provider already makes
- * device-visible while a session runs; a signature gate could not be honoured
- * by a self-built companion anyway. See Route Lab 1.0.8 `RouteStateProvider`.
+ * Location getters are a hot path and may run on an app's main thread. They
+ * never perform IPC or network IO: one daemon worker refreshes an immutable,
+ * timestamped cache, with at most one fetch in flight per process.
  */
 internal object RouteBridge {
-
     private const val TAG = "RouteBridge"
-
     private const val AUTHORITY_URI = "content://dev.dsh.routelab.route/position"
-
-    /**
-     * Route Lab's loopback mirror (1.0.9+). ContentResolver is unreachable from
-     * a hooked process on Android 11+: the query runs with the TARGET app's
-     * identity, and a target like QQ (targetSdk 34, no `<queries>` for
-     * `dev.dsh.routelab`) never resolves the provider. A loopback socket has no
-     * package-visibility filtering, so it is tried first; the provider stays
-     * as the fallback for older Route Lab builds.
-     */
     private const val MIRROR_HOST = "127.0.0.1"
     private const val MIRROR_PORT = 21819
     private const val MIRROR_TIMEOUT_MS = 300
-
+    private const val MAX_ROW_CHARS = 4096
     private const val PROTOCOL = "route-lab-1"
-
-    /** Route Lab ticks at 1 Hz; faster re-reads burn binder calls for nothing. */
     private const val MIN_REFRESH_MS = 400L
-
-    /** A row older than this means the service died without a clean stop. */
     private const val STALE_MS = 3_000L
+    private const val MISSING_BACKOFF_MS = 1_000L
 
-    /** Backoff after a failed/absent provider, so a device without Route Lab
-     *  pays one probe every ten seconds instead of one per getter call. */
-    private const val MISSING_BACKOFF_MS = 10_000L
-
-    /** One delivered track point, in WGS-84 degrees. */
     data class Fix(
         val latitude: Double,
         val longitude: Double,
@@ -81,67 +34,99 @@ internal object RouteBridge {
         val runId: Long,
     )
 
-    @Volatile
-    private var cached: Fix? = null
+    private data class Sample(val fix: Fix, val updatedAt: Long, val source: String)
+    private val lock = Any()
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "FakeLocRouteBridge").apply { isDaemon = true }
+    }
 
-    @Volatile
-    private var cachedAt: Long = 0L
+    @Volatile private var cached: Sample? = null
+    private var nextFetchAt = 0L
+    private var inFlight = false
+    private var generation = 0L
+    private var lastStatus: String? = null
 
-    @Volatile
-    private var lastFailureAt: Long = Long.MIN_VALUE
-
-    /** Current track point, or `null` to fall back to the anchor. */
+    /** Immediate cache read. Never query a provider or open a socket here. */
     fun current(): Fix? {
-        // Route Lab must observe its own probe cleanly; reading our own output
-        // back through this bridge would also make the module rewrite it.
         if (HookState.packageName() == "dev.dsh.routelab") return null
-
         val now = SystemClock.elapsedRealtime()
-        val fix = cached
-        if (fix != null && now - cachedAt < MIN_REFRESH_MS) return fix
-        if (now - lastFailureAt < MISSING_BACKOFF_MS) return fix
-
-        val fetched = fetch()
-        if (fetched != null) {
-            if (fix == null) {
-                HookKit.info(TAG, "Route Lab track acquired (run ${fetched.runId})")
-            } else if (fix.runId != fetched.runId) {
-                HookKit.info(TAG, "Route Lab session switched to run ${fetched.runId}")
+        var token: Long? = null
+        val answer = synchronized(lock) {
+            val sample = cached
+            val fresh = sample?.takeIf { isFresh(it.updatedAt, now) }?.fix
+            if (fresh == null) cached = null
+            // Use an absolute deadline, not now - Long.MIN_VALUE: that
+            // subtraction overflowed and prevented EVERY first fetch in v1.
+            if (!inFlight && now >= nextFetchAt) {
+                inFlight = true
+                token = generation
             }
-            cached = fetched
-            cachedAt = now
-        } else {
-            if (fix != null) HookKit.info(TAG, "Route Lab track unavailable; falling back to anchor")
-            lastFailureAt = now
+            fresh
         }
-        return fetched ?: fix
+        token?.let { expected -> worker.execute { refresh(expected) } }
+        return answer
     }
 
-    /** Drops the cache so the next read re-probes immediately. */
-    fun invalidate() {
+    /** Invalidate results, including a refresh that was already in flight. */
+    fun invalidate() = synchronized(lock) {
+        generation++
         cached = null
-        cachedAt = 0L
-        lastFailureAt = Long.MIN_VALUE
+        nextFetchAt = 0L
+        lastStatus = null
+        // The old worker retains inFlight until it exits, so no second worker
+        // can queue behind a stuck provider query.
     }
 
-    private fun fetch(): Fix? = fetchSocket() ?: fetchProvider()
+    private fun refresh(expected: Long) {
+        try {
+            val fetched = fetch()
+            val now = SystemClock.elapsedRealtime()
+            var status: String? = null
+            synchronized(lock) {
+                if (generation == expected) {
+                    val sample = fetched?.takeIf { isFresh(it.updatedAt, now) }
+                    cached = sample // Failure clears the old point; no indefinite freeze.
+                    nextFetchAt = now + if (sample != null) MIN_REFRESH_MS else MISSING_BACKOFF_MS
+                    val nextStatus = if (sample != null) "run:${sample.fix.runId}:${sample.source}" else "unavailable"
+                    if (nextStatus != lastStatus) {
+                        lastStatus = nextStatus
+                        status = if (sample != null) {
+                            "Route Lab track acquired via ${sample.source} (run ${sample.fix.runId})"
+                        } else {
+                            "Route Lab track unavailable; anchor fallback active"
+                        }
+                    }
+                }
+            }
+            status?.let { HookKit.info(TAG, it) }
+        } finally {
+            synchronized(lock) { inFlight = false }
+        }
+    }
 
-    /**
-     * Loopback mirror channel: connect, read one JSON line, close. Local TCP is
-     * ~sub-millisecond per round trip, so the 400 ms cache stays the throttle.
-     */
-    private fun fetchSocket(): Fix? = runCatching {
+    private fun isFresh(updated: Long, now: Long): Boolean =
+        updated > 0L && updated <= now && now - updated <= STALE_MS
+
+    private fun fetch(): Sample? = fetchProvider() ?: fetchSocket()
+
+    /** Loopback is optional; network IO runs only on our worker thread. */
+    private fun fetchSocket(): Sample? = runCatching {
         java.net.Socket().use { socket ->
             socket.connect(java.net.InetSocketAddress(MIRROR_HOST, MIRROR_PORT), MIRROR_TIMEOUT_MS)
             socket.soTimeout = MIRROR_TIMEOUT_MS
-            val line = java.io.BufferedReader(
-                java.io.InputStreamReader(socket.getInputStream(), Charsets.UTF_8),
-            ).readLine() ?: return null
-            parseRowJson(line)
+            val reader = java.io.InputStreamReader(socket.getInputStream(), Charsets.UTF_8)
+            val line = StringBuilder()
+            while (true) {
+                val ch = reader.read()
+                if (ch == -1 || ch == '\n'.code) break
+                if (line.length >= MAX_ROW_CHARS) return null
+                line.append(ch.toChar())
+            }
+            parseRowJson(line.toString())
         }
     }.getOrNull()
 
-    private fun parseRowJson(line: String): Fix? = runCatching {
+    private fun parseRowJson(line: String): Sample? = runCatching {
         val json = org.json.JSONObject(line)
         parseRow(
             protocol = json.optString("protocol"),
@@ -152,10 +137,11 @@ internal object RouteBridge {
             speed = json.optDouble("speed_mps", Double.NaN),
             bearing = json.optDouble("bearing_deg", Double.NaN),
             runId = json.optLong("run_id", 0L),
+            source = "tcp",
         )
     }.getOrNull()
 
-    private fun fetchProvider(): Fix? = runCatching {
+    private fun fetchProvider(): Sample? = runCatching {
         val resolver = contentResolver() ?: return null
         resolver.query(Uri.parse(AUTHORITY_URI), null, null, null, null)?.use { cursor ->
             if (!cursor.moveToFirst()) return null
@@ -168,15 +154,11 @@ internal object RouteBridge {
                 speed = cursor.readDouble("speed_mps") ?: Double.NaN,
                 bearing = cursor.readDouble("bearing_deg") ?: Double.NaN,
                 runId = cursor.readLong("run_id") ?: 0L,
+                source = "provider",
             )
         }
     }.getOrNull()
 
-    /**
-     * Shared row gate for both channels: protocol must match exactly, the
-     * session must be live, the row must be fresh on the monotonic clock, and
-     * coordinates must be finite. Anything else means "no track available".
-     */
     private fun parseRow(
         protocol: String,
         running: Long,
@@ -186,18 +168,21 @@ internal object RouteBridge {
         speed: Double,
         bearing: Double,
         runId: Long,
-    ): Fix? {
-        if (protocol != PROTOCOL) return null
-        if (running != 1L) return null
-        val now = SystemClock.elapsedRealtime()
-        if (updated <= 0 || now - updated > STALE_MS || updated > now) return null
-        if (!latitude.isFinite() || !longitude.isFinite()) return null
-        return Fix(
-            latitude = latitude,
-            longitude = longitude,
-            speedMps = if (speed.isFinite()) speed.toFloat() else Float.NaN,
-            bearingDeg = if (bearing.isFinite()) bearing.toFloat() else Float.NaN,
-            runId = runId,
+        source: String,
+    ): Sample? {
+        if (protocol != PROTOCOL || running != 1L || runId <= 0L) return null
+        if (!isFresh(updated, SystemClock.elapsedRealtime())) return null
+        if (!latitude.isFinite() || latitude !in -90.0..90.0) return null
+        if (!longitude.isFinite() || longitude !in -180.0..180.0) return null
+        return Sample(
+            Fix(
+                latitude, longitude,
+                if (speed.isFinite() && speed >= 0 && speed <= Float.MAX_VALUE) speed.toFloat() else Float.NaN,
+                if (bearing.isFinite() && bearing >= 0 && bearing < 360) bearing.toFloat() else Float.NaN,
+                runId,
+            ),
+            updated,
+            source,
         )
     }
 

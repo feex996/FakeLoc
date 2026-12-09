@@ -64,8 +64,8 @@ android {
         // Location could keep reporting the anchor after the master switch was
         // turned off, and a racing remote write could put playing=true back
         // behind the UI's back. Both are now closed at their common chokepoints.
-        versionCode = 30
-        versionName = "1.17.3"
+        versionCode = 31
+        versionName = "1.17.3-routefix"
 
         ndk {
             // **arm64-v8a only.** The bundled engine publishes both ARM variants,

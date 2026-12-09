@@ -26,7 +26,18 @@ jobs:
       - name: Drop aliyun mirrors for CI
         run: sed -i '/maven\.aliyun\.com/d' settings.gradle.kts
 
-      - name: Build release APK (debug-signed; no keystore.properties in repo)
+      - name: Regression-test the production RouteBridge on JVM doubles
+        run: |
+          mkdir -p "$RUNNER_TEMP/bridge-test-tools"
+          curl --fail --location --retry 3 --max-time 120 -o "$RUNNER_TEMP/bridge-test-tools/kotlin.zip" https://github.com/JetBrains/kotlin/releases/download/v2.1.20/kotlin-compiler-2.1.20.zip
+          unzip -q "$RUNNER_TEMP/bridge-test-tools/kotlin.zip" -d "$RUNNER_TEMP/bridge-test-tools"
+          curl --fail --location --retry 3 --max-time 60 -o "$RUNNER_TEMP/bridge-test-tools/json.jar" https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          export ROUTE_TEST_JAVA_HOME="$JAVA_HOME"
+          export ROUTE_TEST_KOTLINC="$RUNNER_TEMP/bridge-test-tools/kotlinc/bin/kotlinc"
+          export ROUTE_TEST_JSON_JAR="$RUNNER_TEMP/bridge-test-tools/json.jar"
+          python3 tests/route-bridge/run-tests.py
+
+      - name: Build release APK (CI signature is replaced by persistent local signing before delivery)
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
