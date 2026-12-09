@@ -47,6 +47,19 @@ internal object RouteBridge {
     private const val TAG = "RouteBridge"
 
     private const val AUTHORITY_URI = "content://dev.dsh.routelab.route/position"
+
+    /**
+     * Route Lab's loopback mirror (1.0.9+). ContentResolver is unreachable from
+     * a hooked process on Android 11+: the query runs with the TARGET app's
+     * identity, and a target like QQ (targetSdk 34, no `<queries>` for
+     * `dev.dsh.routelab`) never resolves the provider. A loopback socket has no
+     * package-visibility filtering, so it is tried first; the provider stays
+     * as the fallback for older Route Lab builds.
+     */
+    private const val MIRROR_HOST = "127.0.0.1"
+    private const val MIRROR_PORT = 21819
+    private const val MIRROR_TIMEOUT_MS = 300
+
     private const val PROTOCOL = "route-lab-1"
 
     /** Route Lab ticks at 1 Hz; faster re-reads burn binder calls for nothing. */
@@ -111,26 +124,82 @@ internal object RouteBridge {
         lastFailureAt = Long.MIN_VALUE
     }
 
-    private fun fetch(): Fix? = runCatching {
+    private fun fetch(): Fix? = fetchSocket() ?: fetchProvider()
+
+    /**
+     * Loopback mirror channel: connect, read one JSON line, close. Local TCP is
+     * ~sub-millisecond per round trip, so the 400 ms cache stays the throttle.
+     */
+    private fun fetchSocket(): Fix? = runCatching {
+        java.net.Socket().use { socket ->
+            socket.connect(java.net.InetSocketAddress(MIRROR_HOST, MIRROR_PORT), MIRROR_TIMEOUT_MS)
+            socket.soTimeout = MIRROR_TIMEOUT_MS
+            val line = java.io.BufferedReader(
+                java.io.InputStreamReader(socket.getInputStream(), Charsets.UTF_8),
+            ).readLine() ?: return null
+            parseRowJson(line)
+        }
+    }.getOrNull()
+
+    private fun parseRowJson(line: String): Fix? = runCatching {
+        val json = org.json.JSONObject(line)
+        parseRow(
+            protocol = json.optString("protocol"),
+            running = json.optLong("running", 0L),
+            updated = json.optLong("updated_elapsed_millis", 0L),
+            latitude = json.optDouble("latitude", Double.NaN),
+            longitude = json.optDouble("longitude", Double.NaN),
+            speed = json.optDouble("speed_mps", Double.NaN),
+            bearing = json.optDouble("bearing_deg", Double.NaN),
+            runId = json.optLong("run_id", 0L),
+        )
+    }.getOrNull()
+
+    private fun fetchProvider(): Fix? = runCatching {
         val resolver = contentResolver() ?: return null
         resolver.query(Uri.parse(AUTHORITY_URI), null, null, null, null)?.use { cursor ->
             if (!cursor.moveToFirst()) return null
-            if (cursor.readText("protocol") != PROTOCOL) return null
-            if (cursor.readLong("running") != 1L) return null
-            val updated = cursor.readLong("updated_elapsed_millis")
-            val now = SystemClock.elapsedRealtime()
-            if (updated == null || now - updated > STALE_MS || updated > now) return null
-            val latitude = cursor.readDouble("latitude") ?: return null
-            val longitude = cursor.readDouble("longitude") ?: return null
-            Fix(
-                latitude = latitude,
-                longitude = longitude,
-                speedMps = cursor.readDouble("speed_mps")?.toFloat() ?: Float.NaN,
-                bearingDeg = cursor.readDouble("bearing_deg")?.toFloat() ?: Float.NaN,
+            parseRow(
+                protocol = cursor.readText("protocol") ?: "",
+                running = cursor.readLong("running") ?: 0L,
+                updated = cursor.readLong("updated_elapsed_millis") ?: -1L,
+                latitude = cursor.readDouble("latitude") ?: Double.NaN,
+                longitude = cursor.readDouble("longitude") ?: Double.NaN,
+                speed = cursor.readDouble("speed_mps") ?: Double.NaN,
+                bearing = cursor.readDouble("bearing_deg") ?: Double.NaN,
                 runId = cursor.readLong("run_id") ?: 0L,
             )
         }
     }.getOrNull()
+
+    /**
+     * Shared row gate for both channels: protocol must match exactly, the
+     * session must be live, the row must be fresh on the monotonic clock, and
+     * coordinates must be finite. Anything else means "no track available".
+     */
+    private fun parseRow(
+        protocol: String,
+        running: Long,
+        updated: Long,
+        latitude: Double,
+        longitude: Double,
+        speed: Double,
+        bearing: Double,
+        runId: Long,
+    ): Fix? {
+        if (protocol != PROTOCOL) return null
+        if (running != 1L) return null
+        val now = SystemClock.elapsedRealtime()
+        if (updated <= 0 || now - updated > STALE_MS || updated > now) return null
+        if (!latitude.isFinite() || !longitude.isFinite()) return null
+        return Fix(
+            latitude = latitude,
+            longitude = longitude,
+            speedMps = if (speed.isFinite()) speed.toFloat() else Float.NaN,
+            bearingDeg = if (bearing.isFinite()) bearing.toFloat() else Float.NaN,
+            runId = runId,
+        )
+    }
 
     // The module runs inside an arbitrary target process, where the standard
     // ContextProvider path does not exist; `ActivityThread.currentApplication()`
