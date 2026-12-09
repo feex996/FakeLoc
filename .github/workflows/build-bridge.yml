@@ -20,6 +20,12 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
 
+      # Upstream puts maven.aliyun.com first for mainland builds; from GitHub
+      # runners it answers 502 and Gradle aborts resolution. Drop those lines
+      # for CI only (working tree, never committed) so official repos resolve.
+      - name: Drop aliyun mirrors for CI
+        run: sed -i '/maven\.aliyun\.com/d' settings.gradle.kts
+
       - name: Build release APK (debug-signed; no keystore.properties in repo)
         run: |
           chmod +x gradlew
